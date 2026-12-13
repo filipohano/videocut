@@ -8,7 +8,7 @@ export function detectPlatform(input: string): DetectedPlatform | null {
   if (!match) return null;
   const host = match[1].toLowerCase().replace(/^(www|m|mobile)\./, "");
   if (host === "tiktok.com" || host.endsWith(".tiktok.com")) return "TikTok";
-  if (host === "instagram.com") return "Instagram";
+  if (host === "instagram.com" || host === "instagr.am") return "Instagram";
   if (["youtube.com", "music.youtube.com", "youtube-nocookie.com", "youtu.be"].includes(host)) return "YouTube";
   if (["twitter.com", "x.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com"].includes(host)) return "X / Twitter";
   return null;

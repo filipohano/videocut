@@ -623,6 +623,24 @@ mod tests {
     }
 
     #[test]
+    fn instagram_share_links_posted_to_the_channel_are_queued() {
+        let html = r#"<div data-post="me/9"><a href="https://www.instagram.com/share/reel/BAbCdEf123?igsh=x">link</a>
+            <a href="https://www.instagram.com/share/_xYz12AbC">and</a><time datetime="2026-12-12T10:00:00+00:00"></time></div>"#;
+        let posts = parse_channel_page(html);
+        assert_eq!(
+            posts[0].links,
+            vec![
+                "https://www.instagram.com/share/reel/BAbCdEf123/".to_string(),
+                "https://www.instagram.com/share/_xYz12AbC/".to_string()
+            ]
+        );
+        let mut state = QueueState::default();
+        state.set_channel("my_links");
+        assert_eq!(state.apply_posts(posts, 1), 2);
+        assert!(state.items.iter().all(|i| i.platform == Platform::Instagram));
+    }
+
+    #[test]
     fn a_page_without_posts_gives_nothing() {
         assert!(parse_channel_page("").is_empty());
         assert!(

@@ -11,12 +11,14 @@
 use fillerncut_core::export::{
     build_slideshow_args, slideshow_duration, slideshow_seconds_per_image, SlideshowSpec,
 };
-use fillerncut_core::links::{parse_link, tiktok_id_from_resolved, ParsedLink, Platform};
+use fillerncut_core::links::{
+    instagram_post_from_share, parse_link, tiktok_id_from_resolved, ParsedLink, Platform,
+};
 use fillerncut_core::tiktok::{api_query_url, parse_response, TikTokError, TikTokMedia, API_HOST};
 use fillerncut_core::twitter::{parse_tweet_photos, status_id, syndication_token};
 use fillerncut_core::ytdlp::{
-    build_args, build_info_args, explain_error, is_no_video_error, parse_line, parse_photo_post,
-    parse_post_music, DownloadOptions, PostMusic, YtDlpLine, LIVE_STREAM_MESSAGE,
+    build_args, build_info_args, explain_error, instagram_login_api_failed, is_no_video_error, parse_line,
+    parse_photo_post, parse_post_music, DownloadOptions, PostMusic, YtDlpLine, LIVE_STREAM_MESSAGE,
 };
 use futures_util::StreamExt;
 use serde::Serialize;
@@ -101,6 +103,12 @@ pub async fn download_link<R: Runtime>(
                 download_with_ytdlp(&app, &state, &guard.token, url, platform, &out_dir, &stem).await?;
             (path, None, note)
         }
+        ParsedLink::InstagramShare { url } => {
+            let post = resolve_instagram_share(&http_client()?, url, &guard.token).await?;
+            let (path, note) =
+                download_with_ytdlp(&app, &state, &guard.token, &post, platform, &out_dir, &stem).await?;
+            (path, None, note)
+        }
     };
 
     allow_asset(&app, &path);
@@ -150,7 +158,6 @@ async fn download_with_ytdlp<R: Runtime>(
         ffmpeg_dir: bins::ffmpeg_dir(),
         cookies_browser: settings.cookies_browser,
     };
-    let args = build_args(&opts);
     if !bins::ytdlp_is_managed(&state.data_dir) {
         emit_progress(
             app,
@@ -161,7 +168,75 @@ async fn download_with_ytdlp<R: Runtime>(
     }
     let program = crate::settings::ensure_ytdlp(&state.data_dir).await?;
 
-    let mut cmd = Command::new(&program);
+    let mut opts = opts;
+    let mut run = run_ytdlp(app, token, &program, &opts).await?;
+    // Instagram's logged-in API sometimes refuses a request outright (HTTP 400) while the post
+    // is public. Then the same post is asked for again without the browser login.
+    if !run.ok
+        && matches!(platform, Platform::Instagram)
+        && opts.cookies_browser.is_some()
+        && instagram_login_api_failed(&run.stderr)
+    {
+        emit_progress(app, JOB, None, Some("Trying again without your browser login…"));
+        let anonymous = DownloadOptions {
+            cookies_browser: None,
+            ..opts.clone()
+        };
+        let retry = run_ytdlp(app, token, &program, &anonymous).await?;
+        if retry.ok || is_no_video_error(&retry.stderr) {
+            run = retry;
+            opts = anonymous;
+        }
+    }
+    if !run.ok {
+        let stderr = run.stderr;
+        if matches!(platform, Platform::Instagram) && is_no_video_error(&stderr) {
+            if let Some(found) =
+                download_instagram_photos(app, state, token, &program, &opts, out_dir, stem).await?
+            {
+                return Ok(found);
+            }
+        }
+        if matches!(platform, Platform::Twitter) && is_no_video_error(&stderr) {
+            if let Some(found) = download_tweet_photos(app, state, token, url, out_dir, stem).await? {
+                return Ok(found);
+            }
+        }
+        return Err(explain_error(&stderr, platform, opts.cookies_browser.is_some()));
+    }
+    let Some(path) = run.file else {
+        // yt-dlp skips a live stream that is still going (it would never end) without an error.
+        return Err(if run.live {
+            LIVE_STREAM_MESSAGE.to_string()
+        } else {
+            "The download finished but no file was produced".to_string()
+        });
+    };
+    if !Path::new(&path).is_file() {
+        return Err("The download finished but the file is missing".into());
+    }
+    emit_progress(app, JOB, Some(1.0), None);
+    Ok((PathBuf::from(path), None))
+}
+
+/// What one run of yt-dlp did.
+struct YtDlpRun {
+    ok: bool,
+    stderr: String,
+    /// The file it saved.
+    file: Option<String>,
+    /// It skipped a live stream that is still going.
+    live: bool,
+}
+
+async fn run_ytdlp<R: Runtime>(
+    app: &AppHandle<R>,
+    token: &CancellationToken,
+    program: &Path,
+    opts: &DownloadOptions,
+) -> Result<YtDlpRun, String> {
+    let args = build_args(opts);
+    let mut cmd = Command::new(program);
     bins::hide_window(&mut cmd);
     cmd.args(&args)
         .stdin(Stdio::null())
@@ -213,38 +288,12 @@ async fn download_with_ytdlp<R: Runtime>(
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
     let stderr = stderr_task.await.unwrap_or_default();
-    if !status.success() {
-        if matches!(platform, Platform::Instagram) && is_no_video_error(&stderr) {
-            if let Some(found) =
-                download_instagram_photos(app, state, token, &program, &opts, out_dir, stem).await?
-            {
-                return Ok(found);
-            }
-        }
-        if matches!(platform, Platform::Twitter) && is_no_video_error(&stderr) {
-            if let Some(found) = download_tweet_photos(app, state, token, url, out_dir, stem).await? {
-                return Ok(found);
-            }
-        }
-        return Err(explain_error(
-            &stderr,
-            platform,
-            settings.cookies_browser.is_some(),
-        ));
-    }
-    let Some(path) = file else {
-        // yt-dlp skips a live stream that is still going (it would never end) without an error.
-        return Err(if live {
-            LIVE_STREAM_MESSAGE.to_string()
-        } else {
-            "The download finished but no file was produced".to_string()
-        });
-    };
-    if !Path::new(&path).is_file() {
-        return Err("The download finished but the file is missing".into());
-    }
-    emit_progress(app, JOB, Some(1.0), None);
-    Ok((PathBuf::from(path), None))
+    Ok(YtDlpRun {
+        ok: status.success(),
+        stderr,
+        file,
+        live,
+    })
 }
 
 /// What yt-dlp found out about a photo post.
@@ -539,6 +588,47 @@ async fn resolve_short_link(client: &reqwest::Client, url: &str) -> Result<Strin
         }
         None => Err("That TikTok link doesn't point to a post".into()),
     }
+}
+
+/// Instagram's own address. The integration tests point it at a local server.
+fn instagram_host() -> String {
+    std::env::var("FILLERNCUT_INSTAGRAM_HOST").unwrap_or_else(|_| "https://www.instagram.com".to_string())
+}
+
+/// Follow an Instagram share link (`instagram.com/share/…`) to the post it stands for.
+async fn resolve_instagram_share(
+    client: &reqwest::Client,
+    url: &str,
+    token: &CancellationToken,
+) -> Result<String, String> {
+    const REAL: &str = "https://www.instagram.com";
+    let host = instagram_host();
+    let address = url.replacen(REAL, &host, 1);
+    let lookup = async {
+        let resp =
+            client.get(&address).send().await.map_err(|_| {
+                "Couldn't open that Instagram link. Check your internet connection".to_string()
+            })?;
+        let landed = resp.url().to_string().replacen(&host, REAL, 1);
+        // The post's address is usually where the link leads; otherwise it is in the page.
+        // Only the start of the page is needed.
+        let mut page = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(Ok(chunk)) = stream.next().await {
+            page.extend_from_slice(&chunk);
+            if page.len() > 2_000_000 {
+                break;
+            }
+        }
+        Ok::<_, String>((landed, String::from_utf8_lossy(&page).into_owned()))
+    };
+    let (landed, page) = tokio::select! {
+        _ = token.cancelled() => return Err(CANCELLED.into()),
+        r = lookup => r?,
+    };
+    instagram_post_from_share(&landed, &page).ok_or_else(|| {
+        "Couldn't find the post this Instagram share link points to. Open the post in Instagram, tap ⋯ → Copy link, and paste that link instead.".to_string()
+    })
 }
 
 async fn fetch_tiktok_media(

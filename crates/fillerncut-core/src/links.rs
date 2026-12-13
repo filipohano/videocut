@@ -28,6 +28,11 @@ pub enum ParsedLink {
     Instagram {
         url: String,
     },
+    /// An Instagram share link (`instagram.com/share/…`, what the app's Share button copies):
+    /// its code isn't the post's, so it has to be followed to the post first.
+    InstagramShare {
+        url: String,
+    },
     Twitter {
         url: String,
     },
@@ -41,7 +46,7 @@ impl ParsedLink {
     pub fn platform(&self) -> Platform {
         match self {
             ParsedLink::TikTok { .. } | ParsedLink::TikTokShort { .. } => Platform::TikTok,
-            ParsedLink::Instagram { .. } => Platform::Instagram,
+            ParsedLink::Instagram { .. } | ParsedLink::InstagramShare { .. } => Platform::Instagram,
             ParsedLink::Twitter { .. } => Platform::Twitter,
             ParsedLink::YouTube { .. } => Platform::YouTube,
         }
@@ -52,6 +57,7 @@ impl ParsedLink {
             ParsedLink::TikTok { url, .. }
             | ParsedLink::TikTokShort { url }
             | ParsedLink::Instagram { url }
+            | ParsedLink::InstagramShare { url }
             | ParsedLink::Twitter { url }
             | ParsedLink::YouTube { url } => url,
         }
@@ -107,7 +113,7 @@ pub fn parse_link(input: &str) -> Result<ParsedLink, LinkError> {
                 Ok(ParsedLink::TikTokShort { url: url.to_string() })
             }
         }
-        "instagram.com" => parse_instagram(&segments),
+        "instagram.com" | "instagr.am" => parse_instagram(&segments),
         "youtube.com" | "youtube-nocookie.com" => parse_youtube(&url, &segments),
         "youtu.be" => segments
             .first()
@@ -179,8 +185,15 @@ fn parse_tiktok(url: &Url, segments: &[&str]) -> Result<ParsedLink, LinkError> {
 }
 
 fn parse_instagram(segments: &[&str]) -> Result<ParsedLink, LinkError> {
-    // /p/<code>, /reel/<code>, /reels/<code>, /tv/<code>, /<user>/reel/<code>,
-    // /share/reel/<code>
+    // Share links: /share/<code>, /share/reel/<code>, /share/p/<code>… The code is a share id,
+    // not the post's, and yt-dlp doesn't follow them: they are resolved before downloading.
+    if segments.first() == Some(&"share") && segments.len() >= 2 {
+        let rest = segments[1..].join("/");
+        return Ok(ParsedLink::InstagramShare {
+            url: format!("https://www.instagram.com/share/{rest}/"),
+        });
+    }
+    // /p/<code>, /reel/<code>, /reels/<code>, /tv/<code>, /<user>/reel/<code>, /<user>/p/<code>
     let pos = segments
         .iter()
         .position(|s| matches!(*s, "p" | "reel" | "reels" | "tv"));
@@ -191,17 +204,60 @@ fn parse_instagram(segments: &[&str]) -> Result<ParsedLink, LinkError> {
             } else {
                 segments[i]
             };
-            let is_share = i > 0 && segments[i - 1] == "share";
             return Ok(ParsedLink::Instagram {
-                url: if is_share {
-                    format!("https://www.instagram.com/share/{kind}/{code}/")
-                } else {
-                    format!("https://www.instagram.com/{kind}/{code}/")
-                },
+                url: format!("https://www.instagram.com/{kind}/{code}/"),
             });
         }
     }
     Err(LinkError::NoPost("Instagram"))
+}
+
+/// The post an Instagram share link led to: the address it ended up at (`final_url`) is the
+/// post itself, or Instagram's login page with the post in `?next=`; failing that, the page
+/// (`page`) names the post in its canonical link. `None` when none of them is a post.
+pub fn instagram_post_from_share(final_url: &str, page: &str) -> Option<String> {
+    let post = |candidate: &str| match parse_link(candidate) {
+        Ok(ParsedLink::Instagram { url }) => Some(url),
+        _ => None,
+    };
+    if let Some(found) = post(final_url) {
+        return Some(found);
+    }
+    if let Ok(u) = Url::parse(final_url) {
+        if let Some((_, next)) = u.query_pairs().find(|(k, _)| k == "next") {
+            if let Some(found) = post(&format!("https://www.instagram.com{next}")) {
+                return Some(found);
+            }
+        }
+    }
+    // <link rel="canonical" href="…">, <meta property="og:url" content="…">, or any address of
+    // a post in the page, in that order.
+    for marker in ["rel=\"canonical\"", "property=\"og:url\""] {
+        if let Some(at) = page.find(marker) {
+            let tag_start = page[..at].rfind('<').unwrap_or(0);
+            let tag_end = page[at..].find('>').map(|e| at + e).unwrap_or(page.len());
+            let tag = &page[tag_start..tag_end];
+            for attr in ["href=\"", "content=\""] {
+                if let Some(v) = tag.find(attr).map(|i| &tag[i + attr.len()..]) {
+                    if let Some(found) = v.split('"').next().and_then(post) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+    let mut rest = page;
+    while let Some(i) = rest.find("instagram.com/") {
+        let tail = &rest[i..];
+        let end = tail
+            .find(|c: char| c == '"' || c == '\'' || c == '<' || c == '\\' || c.is_whitespace())
+            .unwrap_or(tail.len());
+        if let Some(found) = post(&format!("https://www.{}", &tail[..end])) {
+            return Some(found);
+        }
+        rest = &rest[i + "instagram.com/".len()..];
+    }
+    None
 }
 
 /// A YouTube video id: 11 characters from `A-Z a-z 0-9 _ -`.
@@ -354,8 +410,16 @@ mod tests {
                 "https://www.instagram.com/reel/C1a2B3c4D5e/",
             ),
             (
-                "https://www.instagram.com/share/reel/BAbCdEf/",
-                "https://www.instagram.com/share/reel/BAbCdEf/",
+                "https://www.instagram.com/someone/p/C1a2B3c4D5e/?img_index=2",
+                "https://www.instagram.com/p/C1a2B3c4D5e/",
+            ),
+            (
+                "https://instagr.am/p/C1a2B3c4D5e/",
+                "https://www.instagram.com/p/C1a2B3c4D5e/",
+            ),
+            (
+                "https://m.instagram.com/reel/C1a2B3c4D5e",
+                "https://www.instagram.com/reel/C1a2B3c4D5e/",
             ),
         ] {
             assert_eq!(
@@ -367,6 +431,86 @@ mod tests {
         assert_eq!(
             parse_link("https://www.instagram.com/someone/"),
             Err(LinkError::NoPost("Instagram"))
+        );
+    }
+
+    #[test]
+    fn instagram_share_links_are_followed_to_the_post() {
+        for (input, want) in [
+            (
+                "https://www.instagram.com/share/reel/BAbCdEf123/",
+                "https://www.instagram.com/share/reel/BAbCdEf123/",
+            ),
+            (
+                "https://www.instagram.com/share/p/BAbCdEf123",
+                "https://www.instagram.com/share/p/BAbCdEf123/",
+            ),
+            (
+                "https://www.instagram.com/share/_xYz12AbC?igsh=abc",
+                "https://www.instagram.com/share/_xYz12AbC/",
+            ),
+            (
+                "instagram.com/share/v/BAbCdEf123/",
+                "https://www.instagram.com/share/v/BAbCdEf123/",
+            ),
+        ] {
+            let link = parse_link(input).unwrap();
+            assert_eq!(link, ParsedLink::InstagramShare { url: want.into() }, "{input}");
+            assert_eq!(link.platform(), Platform::Instagram);
+        }
+        assert_eq!(
+            parse_link("https://www.instagram.com/share/"),
+            Err(LinkError::NoPost("Instagram"))
+        );
+    }
+
+    #[test]
+    fn where_a_share_link_led_is_turned_into_the_post() {
+        let reel = Some("https://www.instagram.com/reel/DgR-F1ulS-q/".to_string());
+        // Straight to the post.
+        assert_eq!(
+            instagram_post_from_share("https://www.instagram.com/reel/DgR-F1ulS-q/?igsh=x", ""),
+            reel
+        );
+        assert_eq!(
+            instagram_post_from_share("https://www.instagram.com/someone/reel/DgR-F1ulS-q/", ""),
+            reel
+        );
+        // To the login page, with the post in ?next=.
+        assert_eq!(
+            instagram_post_from_share(
+                "https://www.instagram.com/accounts/login/?next=%2Freel%2FDgR-F1ulS-q%2F%3Figsh%3Dx",
+                ""
+            ),
+            reel
+        );
+        // Not redirected, but the page says which post it is.
+        let page = r#"<html><head><link rel="canonical" href="https://www.instagram.com/reel/DgR-F1ulS-q/" /></head>"#;
+        assert_eq!(
+            instagram_post_from_share("https://www.instagram.com/share/BAx/", page),
+            reel
+        );
+        let og = r#"<meta content="https://www.instagram.com/p/DfTzKxmt1yk/" property="og:url">"#;
+        assert_eq!(
+            instagram_post_from_share("https://www.instagram.com/share/BAx/", og),
+            Some("https://www.instagram.com/p/DfTzKxmt1yk/".to_string())
+        );
+        // Or just mentions it somewhere.
+        assert_eq!(
+            instagram_post_from_share(
+                "https://www.instagram.com/share/BAx/",
+                "see instagram.com/reel/DgR-F1ulS-q/ here"
+            ),
+            reel
+        );
+        // Nowhere to be found: the home page, or another share link.
+        assert_eq!(
+            instagram_post_from_share("https://www.instagram.com/", "<html></html>"),
+            None
+        );
+        assert_eq!(
+            instagram_post_from_share("https://www.instagram.com/share/BAx/", ""),
+            None
         );
     }
 

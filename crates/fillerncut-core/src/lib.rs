@@ -23,7 +23,7 @@ pub use export::{
     CropRect, Encoder, ExportError, ExportSpec, FillPatch, ImageFormat, SlideshowSpec, WatermarkPlacement,
 };
 pub use history::{HistoryEntry, HistoryKind, HistoryStore, NewEntry};
-pub use links::{parse_link, LinkError, ParsedLink, Platform};
+pub use links::{instagram_post_from_share, parse_link, LinkError, ParsedLink, Platform};
 pub use media::{parse_encoders, parse_ffprobe, parse_showinfo_size, EncoderSupport, MediaInfo};
 pub use queue::{Queue, QueueError, QueueItem, QueueState, QueueStore};
 pub use settings::{CookieBrowser, Settings, UpdateMode};

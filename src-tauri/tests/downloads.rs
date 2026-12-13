@@ -69,6 +69,7 @@ fn fixture() -> &'static Fixture {
         std::env::set_var("FILLERNCUT_TIKTOK_API_HOST", &host);
         std::env::set_var("FILLERNCUT_TWITTER_SYNDICATION_HOST", &host);
         std::env::set_var("FILLERNCUT_TWITTER_IMAGE_HOST", &host);
+        std::env::set_var("FILLERNCUT_INSTAGRAM_HOST", &host);
         Fixture { _dir: dir, host }
     })
 }
@@ -80,7 +81,21 @@ fn serve(mut s: std::net::TcpStream, video: &[u8], imgs: &[Vec<u8>], music: &[u8
     let target = req.split_whitespace().nth(1).unwrap_or("/").to_string();
     let photo = |n: usize| json!({ "type": "photo", "media_url_https": format!("https://pbs.twimg.com/media/img{n}.jpg") });
     let tweet = |id: &str, media: Vec<Value>| json!({ "__typename": "Tweet", "id_str": id, "text": "hi", "mediaDetails": media });
-    let (status, ctype, body): (&str, &str, Vec<u8>) = if target.starts_with("/tweet-result") {
+    // Instagram share links: one redirects to the reel, one is a page naming the post, one
+    // leads nowhere.
+    if target.starts_with("/share/reel/BAredirect") {
+        let _ = write!(
+            s,
+            "HTTP/1.1 302 Found\r\nLocation: /reel/C1a2B3c4D5e/?igsh=shared\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    let (status, ctype, body): (&str, &str, Vec<u8>) = if target.starts_with("/share/BApage") {
+        let page = r#"<html><head><link rel="canonical" href="https://www.instagram.com/p/DfTzKxmt1yk/"></head></html>"#;
+        ("200 OK", "text/html", page.as_bytes().to_vec())
+    } else if target.starts_with("/share/") {
+        ("200 OK", "text/html", b"<html>Instagram</html>".to_vec())
+    } else if target.starts_with("/tweet-result") {
         // Like the real endpoint: without a token it answers `{}`.
         let has_token = target
             .split("token=")
@@ -166,6 +181,11 @@ for a in "$@"; do
   fi
 done
 printf '%s\n' "$@" > "$here/args.txt"
+printf '%s\n' "$@" "----" >> "$here/calls.txt"
+# Instagram's logged-in API refusing the request: only when the browser login is used.
+if [ -f "$here/fail-with-cookies.txt" ] && printf '%s\n' "$@" | grep -qx -- "--cookies-from-browser"; then
+  cat "$here/fail-with-cookies.txt" >&2; exit 1
+fi
 # yt-dlp reports whether the video is live before it decides to download it.
 if [ -f "$here/live.txt" ]; then echo "FCLIVE|is_live"; exit 0; fi
 echo "FCLIVE|not_live"
@@ -1055,4 +1075,113 @@ fn downloads_are_not_kept_in_the_history() {
     call(&h.win, "download_link", json!({ "url": url })).unwrap();
     let list = call(&h.win, "history_list", json!({})).unwrap();
     assert!(list.as_array().unwrap().is_empty(), "{list}");
+}
+
+#[test]
+fn instagram_share_links_are_followed_to_the_post_before_downloading() {
+    let Some(h) = harness() else { return };
+    fixture();
+    set_download_dir(&h);
+    let bin = install_fake_ytdlp(&h);
+
+    // Redirected to the reel.
+    let res = call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/share/reel/BAredirect1/" }),
+    )
+    .unwrap();
+    assert_eq!(res["platform"], "instagram");
+    let args = std::fs::read_to_string(bin.join("args.txt")).unwrap();
+    assert_eq!(
+        args.lines().last().unwrap(),
+        "https://www.instagram.com/reel/C1a2B3c4D5e/"
+    );
+    assert!(
+        !args.contains("/share/"),
+        "yt-dlp never sees the share link: {args}"
+    );
+
+    // A page that names the post.
+    call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/share/BApage22" }),
+    )
+    .unwrap();
+    let args = std::fs::read_to_string(bin.join("args.txt")).unwrap();
+    assert_eq!(
+        args.lines().last().unwrap(),
+        "https://www.instagram.com/p/DfTzKxmt1yk/"
+    );
+
+    // Nowhere: explained, and yt-dlp isn't started.
+    std::fs::remove_file(bin.join("args.txt")).unwrap();
+    let err = call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/share/BAnothing/" }),
+    )
+    .unwrap_err();
+    assert!(err.as_str().unwrap().contains("Copy link"), "{err}");
+    assert!(!bin.join("args.txt").exists());
+}
+
+#[test]
+fn instagram_refusing_the_browser_login_is_retried_without_it() {
+    let Some(h) = harness() else { return };
+    fixture();
+    set_download_dir(&h);
+    let bin = install_fake_ytdlp(&h);
+    let mut s = call(&h.win, "get_settings", json!({})).unwrap();
+    s["cookiesBrowser"] = json!("chrome");
+    call(&h.win, "save_settings", json!({ "settings": s })).unwrap();
+    std::fs::write(
+        bin.join("fail-with-cookies.txt"),
+        "ERROR: [Instagram] DgR-F1ulS-q: Video info extraction failed: HTTP Error 400: Bad Request (caused by <HTTPError 400: Bad Request>)\n",
+    )
+    .unwrap();
+
+    let res = call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/reel/DgR-F1ulS-q/" }),
+    )
+    .unwrap();
+    assert!(res["path"].as_str().unwrap().ends_with("fake-download.mp4"));
+    let calls = std::fs::read_to_string(bin.join("calls.txt")).unwrap();
+    let runs: Vec<&str> = calls.split("----").filter(|c| !c.trim().is_empty()).collect();
+    assert_eq!(runs.len(), 2, "{calls}");
+    assert!(runs[0].contains("--cookies-from-browser"));
+    assert!(
+        !runs[1].contains("--cookies-from-browser"),
+        "the second try has no login"
+    );
+
+    // When it fails both ways, the message says what to do.
+    std::fs::copy(bin.join("fail-with-cookies.txt"), bin.join("fail.txt")).unwrap();
+    let err = call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/reel/DgR-F1ulS-q/" }),
+    )
+    .unwrap_err();
+    assert!(err.as_str().unwrap().contains("HTTP 400"), "{err}");
+
+    // Other platforms, and other Instagram errors, aren't retried.
+    std::fs::remove_file(bin.join("fail.txt")).unwrap();
+    std::fs::remove_file(bin.join("calls.txt")).unwrap();
+    std::fs::write(
+        bin.join("fail-with-cookies.txt"),
+        "ERROR: [Instagram] x: Login required\n",
+    )
+    .unwrap();
+    assert!(call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/reel/DgR-F1ulS-q/" })
+    )
+    .is_err());
+    let calls = std::fs::read_to_string(bin.join("calls.txt")).unwrap();
+    assert_eq!(calls.matches("----").count(), 1, "{calls}");
 }

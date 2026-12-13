@@ -7,6 +7,8 @@ describe("detectPlatform", () => {
     expect(detectPlatform("https://vt.tiktok.com/ZSabc/")).toBe("TikTok");
     expect(detectPlatform("7345678901234567890")).toBe("TikTok");
     expect(detectPlatform("instagram.com/reel/abc")).toBe("Instagram");
+    expect(detectPlatform("https://www.instagram.com/share/reel/BAbCdEf123/")).toBe("Instagram");
+    expect(detectPlatform("https://instagr.am/p/abc")).toBe("Instagram");
     expect(detectPlatform("https://x.com/jack/status/20")).toBe("X / Twitter");
     expect(detectPlatform("https://mobile.twitter.com/jack/status/20")).toBe("X / Twitter");
     expect(detectPlatform("https://www.youtube.com/watch?v=dQw4w9WgXcQ")).toBe("YouTube");

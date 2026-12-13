@@ -105,6 +105,16 @@ pub fn is_no_video_error(stderr: &str) -> bool {
         || lower.contains("no video formats found")
 }
 
+/// Instagram's logged-in API refused the request itself (HTTP 400, or a web page where JSON
+/// should be), rather than saying the post needs a login. The same post often comes through
+/// without the login, so it is worth asking again without cookies.
+pub fn instagram_login_api_failed(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("video info extraction failed")
+        || (lower.contains("[instagram]") && lower.contains("http error 400"))
+        || (lower.contains("[instagram]") && lower.contains("failed to parse json"))
+}
+
 /// The best picture of each photo in a photo post, in post order, from the JSON of
 /// [`build_info_args`]. `None` when this isn't a photo post: yt-dlp lists
 /// formats or a duration for anything that is a video, and then we must not quietly
@@ -334,6 +344,9 @@ pub fn explain_error(stderr: &str, platform: Platform, used_cookies: bool) -> St
             return "That video is unavailable. It may have been deleted, made private, or blocked in your country.".into();
         }
     }
+    if platform == Platform::Instagram && instagram_login_api_failed(stderr) {
+        return "Instagram refused the request (HTTP 400), also without your browser login. Update the downloader (Settings → Downloads → Update now), log out of Instagram and back in in your browser, and try again.".into();
+    }
     if needs_login {
         return if used_cookies {
             format!(
@@ -423,6 +436,26 @@ mod tests {
         let dd = a.iter().position(|x| x == "--").unwrap();
         assert_eq!(a[dd + 1], "--exec=rm -rf ~");
         assert_eq!(dd + 2, a.len());
+    }
+
+    #[test]
+    fn instagram_refusing_the_logged_in_request_is_recognised_and_explained() {
+        let seen = "ERROR: [Instagram] DgR-F1ulS-q: Video info extraction failed: HTTP Error 400: Bad Request (caused by <HTTPError 400: Bad Request>)";
+        assert!(instagram_login_api_failed(seen));
+        assert!(instagram_login_api_failed(
+            "ERROR: [Instagram] x: Failed to parse JSON (caused by JSONDecodeError(...))"
+        ));
+        assert!(!instagram_login_api_failed(
+            "ERROR: [Instagram] x: Login required"
+        ));
+        assert!(!instagram_login_api_failed(
+            "ERROR: [youtube] x: HTTP Error 400: Bad Request"
+        ));
+        let msg = explain_error(seen, Platform::Instagram, true);
+        assert!(
+            msg.contains("HTTP 400") && msg.contains("Update the downloader"),
+            "{msg}"
+        );
     }
 
     #[test]
