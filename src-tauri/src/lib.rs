@@ -1,3 +1,4 @@
+mod applog;
 mod bins;
 mod dirs;
 mod download;
@@ -48,6 +49,9 @@ pub fn register_commands<R: Runtime>(builder: Builder<R>) -> Builder<R> {
         queue::queue_remove_item,
         queue::queue_delete,
         text::save_text_image,
+        applog::log_read,
+        applog::log_clear,
+        applog::log_note,
         modules::modules_list,
         modules::module_install,
         modules::module_remove,
@@ -167,7 +171,17 @@ pub fn run() {
 
             let state = AppState::new(data_dir.clone(), cache_dir.clone());
             let auto_update_ytdlp = state.settings().auto_update_ytdlp;
+            state.log.write(
+                "app",
+                &format!(
+                    "FillernCut {} started on {} {}",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+            );
             app.manage(state);
+            let handle = app.handle().clone();
 
             editor::prune_preview_cache(&cache_dir);
             dirs::clear_downloads(&cache_dir);
@@ -177,8 +191,18 @@ pub fn run() {
             // Fetch the downloader on first launch, and (setting-controlled) refresh
             // it in the background every launch: Instagram / X / TikTok break it often.
             tauri::async_runtime::spawn(async move {
-                if settings::ensure_ytdlp(&data_dir).await.is_ok() && auto_update_ytdlp {
-                    let _ = settings::run_ytdlp_update(&data_dir).await;
+                let log = |message: String| handle.state::<AppState>().log.write("downloader", &message);
+                match settings::ensure_ytdlp(&data_dir).await {
+                    Ok(path) => {
+                        log(format!("Using {}", path.display()));
+                        if auto_update_ytdlp {
+                            match settings::run_ytdlp_update(&data_dir).await {
+                                Ok(version) => log(format!("Up to date: yt-dlp {}", version.trim())),
+                                Err(e) => log(format!("Couldn't update yt-dlp: {e}")),
+                            }
+                        }
+                    }
+                    Err(e) => log(format!("Couldn't set up yt-dlp: {e}")),
                 }
             });
             Ok(())

@@ -949,7 +949,7 @@ dependencies = [
 
 [[package]]
 name = "fillerncut"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "fillerncut-core"
-version = "0.12.2"
+version = "0.12.3"
 dependencies = [
  "chrono",
  "image",

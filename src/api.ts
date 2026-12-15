@@ -245,6 +245,9 @@ export const api = {
   exportVideo: (spec: ExportSpec) => invoke<string>("export_video", { spec }),
   cancelJob: (job: string) => invoke<void>("cancel_job", { job }),
   revealInFinder: (path: string) => invoke<void>("reveal_in_finder", { path }),
+  logRead: () => invoke<{ text: string; path: string }>("log_read"),
+  logClear: () => invoke<void>("log_clear"),
+  logNote: (area: string, message: string) => invoke<void>("log_note", { area, message }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
 
   downloadLink: (url: string) => invoke<DownloadResult>("download_link", { url }),

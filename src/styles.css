@@ -1827,3 +1827,23 @@ body.is-photo #panel-trim {
 .addon .progress-row {
   margin-top: 4px;
 }
+
+/* ───────── Log ───────── */
+.log-note {
+  margin: 0;
+  padding: 0 20px 10px;
+}
+.log-text {
+  margin: 0 20px;
+  height: min(60vh, 520px);
+  overflow: auto;
+  background: var(--field);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}

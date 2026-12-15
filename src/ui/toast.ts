@@ -1,3 +1,4 @@
+import { api } from "../api";
 import { h } from "./dom";
 
 interface ToastOptions {
@@ -10,6 +11,8 @@ interface ToastOptions {
 export function toast(message: string, opts: ToastOptions = {}): void {
   const host = document.getElementById("toasts")!;
   const kind = opts.kind ?? "info";
+  // Every error shown is also kept in the log (Settings → Troubleshooting).
+  if (kind === "error") void api.logNote("shown", message).catch(() => {});
   const el = h(
     "div",
     { class: `toast ${kind}`, role: kind === "error" ? "alert" : "status" },

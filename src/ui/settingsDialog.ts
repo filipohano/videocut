@@ -6,6 +6,7 @@ import { subscribe } from "../progress";
 import { checkForUpdates, installUpdate, lastChecked } from "../updates";
 import { store } from "../store";
 import { $, h } from "./dom";
+import { openLog } from "./logDialog";
 import { addQueue, deleteQueue } from "./queue";
 import { toast } from "./toast";
 
@@ -383,6 +384,21 @@ export function initSettingsDialog(): void {
             gpuFound
               ? "Automatic uses your graphics chip when it works, and the CPU otherwise. A GPU is much faster; the CPU is slower but compresses a little better. If the chosen encoder fails, the export is retried on the CPU."
               : "No GPU encoder was found on this computer, so exports use the CPU.",
+          ),
+        ),
+        h(
+          "section",
+          { class: "set-section" },
+          h("h3", {}, "Troubleshooting"),
+          h(
+            "div",
+            { class: "set-row" },
+            h(
+              "span",
+              { class: "small muted grow" },
+              "The log shows what the app did, including the downloader's own messages. When a download fails, copy it and send it along.",
+            ),
+            h("button", { class: "btn small", onclick: () => void openLog() }, "Show log"),
           ),
         ),
         h(

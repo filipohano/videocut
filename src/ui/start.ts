@@ -5,6 +5,7 @@ import { PHOTO_EXTENSIONS, VIDEO_EXTENSIONS, detectPlatform } from "../lib/links
 import { withProgress } from "../progress";
 import { store } from "../store";
 import { $ } from "./dom";
+import { openLog } from "./logDialog";
 import { toast } from "./toast";
 
 export function initStart(openVideo: (path: string) => Promise<boolean>): { fetchLink: (url: string) => Promise<boolean> } {
@@ -64,7 +65,9 @@ export function initStart(openVideo: (path: string) => Promise<boolean>): { fetc
       }
     } catch (err) {
       const msg = errorMessage(err);
-      toast(msg === CANCELLED ? "Download cancelled" : msg, { kind: msg === CANCELLED ? "info" : "error", timeout: 12000 });
+      if (msg === CANCELLED) toast("Download cancelled", { kind: "info" });
+      // The log has what the downloader said, which is what's needed to find out why.
+      else toast(msg, { kind: "error", timeout: 15000, action: { label: "Show log", onClick: () => void openLog() } });
     } finally {
       progress.classList.add("hidden");
       store.setBusy(false);

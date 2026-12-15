@@ -30,6 +30,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
+use crate::applog::AppLog;
 use crate::bins;
 use crate::editor::{allow_asset, pick_encoder};
 use crate::jobs::{self, collect_tail, emit_progress, CANCELLED};
@@ -76,7 +77,24 @@ pub async fn download_link<R: Runtime>(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<DownloadResult, String> {
-    let link = parse_link(&url).map_err(|e| e.to_string())?;
+    state.log.write("download", &format!("Link: {url}"));
+    let result = fetch_link(&app, &state, &url).await;
+    match &result {
+        Ok(r) => state.log.write("download", &format!("Done: {}", r.path)),
+        Err(e) if e == CANCELLED => state.log.write("download", "Cancelled"),
+        Err(e) => state.log.write("download", &format!("Failed: {e}")),
+    }
+    result
+}
+
+async fn fetch_link<R: Runtime>(
+    app: &AppHandle<R>,
+    state: &AppState,
+    url: &str,
+) -> Result<DownloadResult, String> {
+    let (app, state) = (app.clone(), state);
+    let link = parse_link(url).map_err(|e| e.to_string())?;
+    state.log.write("download", &format!("Read as: {link:?}"));
     let out_dir = crate::dirs::downloads_dir(&state.cache_dir);
     std::fs::create_dir_all(&out_dir)
         .map_err(|e| format!("Can't create the download folder {}: {e}", out_dir.display()))?;
@@ -95,18 +113,18 @@ pub async fn download_link<R: Runtime>(
     let platform = link.platform();
     let (path, title, note) = match &link {
         ParsedLink::TikTok { .. } | ParsedLink::TikTokShort { .. } => {
-            let (path, title) = download_tiktok(&app, &state, &guard.token, &link, &out_dir, &stem).await?;
+            let (path, title) = download_tiktok(&app, state, &guard.token, &link, &out_dir, &stem).await?;
             (path, title, None)
         }
         ParsedLink::Instagram { url } | ParsedLink::Twitter { url } | ParsedLink::YouTube { url } => {
             let (path, note) =
-                download_with_ytdlp(&app, &state, &guard.token, url, platform, &out_dir, &stem).await?;
+                download_with_ytdlp(&app, state, &guard.token, url, platform, &out_dir, &stem).await?;
             (path, None, note)
         }
         ParsedLink::InstagramShare { url } => {
-            let post = resolve_instagram_share(&http_client()?, url, &guard.token).await?;
+            let post = resolve_instagram_share(&http_client()?, url, &guard.token, &state.log).await?;
             let (path, note) =
-                download_with_ytdlp(&app, &state, &guard.token, &post, platform, &out_dir, &stem).await?;
+                download_with_ytdlp(&app, state, &guard.token, &post, platform, &out_dir, &stem).await?;
             (path, None, note)
         }
     };
@@ -169,7 +187,7 @@ async fn download_with_ytdlp<R: Runtime>(
     let program = crate::settings::ensure_ytdlp(&state.data_dir).await?;
 
     let mut opts = opts;
-    let mut run = run_ytdlp(app, token, &program, &opts).await?;
+    let mut run = run_ytdlp(app, token, &program, &opts, &state.log).await?;
     // Instagram's logged-in API sometimes refuses a request outright (HTTP 400) while the post
     // is public. Then the same post is asked for again without the browser login.
     if !run.ok
@@ -182,7 +200,11 @@ async fn download_with_ytdlp<R: Runtime>(
             cookies_browser: None,
             ..opts.clone()
         };
-        let retry = run_ytdlp(app, token, &program, &anonymous).await?;
+        state.log.write(
+            "download",
+            "Instagram refused the logged-in request: trying again without the browser login",
+        );
+        let retry = run_ytdlp(app, token, &program, &anonymous, &state.log).await?;
         if retry.ok || is_no_video_error(&retry.stderr) {
             run = retry;
             opts = anonymous;
@@ -234,8 +256,16 @@ async fn run_ytdlp<R: Runtime>(
     token: &CancellationToken,
     program: &Path,
     opts: &DownloadOptions,
+    log: &AppLog,
 ) -> Result<YtDlpRun, String> {
-    let args = build_args(opts);
+    // Verbose: the log then shows the downloader's version and every request it made. Its
+    // `[debug]` lines are left out of everything that reads the errors.
+    let mut args = vec!["--verbose".to_string()];
+    args.extend(build_args(opts));
+    log.write(
+        "download",
+        &format!("Running {} {}", program.display(), shell_words(&args)),
+    );
     let mut cmd = Command::new(program);
     bins::hide_window(&mut cmd);
     cmd.args(&args)
@@ -257,7 +287,7 @@ async fn run_ytdlp<R: Runtime>(
         .spawn()
         .map_err(|e| format!("Couldn't start the downloader ({}): {e}", program.display()))?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
-    let stderr_task = tokio::spawn(collect_tail(child.stderr.take().ok_or("no stderr")?, 60));
+    let stderr_task = tokio::spawn(collect_tail(child.stderr.take().ok_or("no stderr")?, 400));
     let mut lines = BufReader::new(stdout).lines();
 
     let mut file: Option<String> = None;
@@ -287,13 +317,42 @@ async fn run_ytdlp<R: Runtime>(
         }
     }
     let status = child.wait().await.map_err(|e| e.to_string())?;
-    let stderr = stderr_task.await.unwrap_or_default();
+    let raw = stderr_task.await.unwrap_or_default();
+    log.write(
+        "download",
+        &format!(
+            "yt-dlp finished ({status}), file: {}\n{raw}",
+            file.as_deref().unwrap_or("none")
+        ),
+    );
+    let stderr = raw
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("[debug]"))
+        .collect::<Vec<_>>()
+        .join("\n");
     Ok(YtDlpRun {
         ok: status.success(),
         stderr,
         file,
         live,
     })
+}
+
+/// A command line as it could be typed, for the log.
+fn shell_words(args: &[String]) -> String {
+    args.iter()
+        .map(|a| {
+            if !a.is_empty()
+                && a.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c))
+            {
+                a.clone()
+            } else {
+                format!("'{}'", a.replace('\'', "'\\''"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// What yt-dlp found out about a photo post.
@@ -600,6 +659,7 @@ async fn resolve_instagram_share(
     client: &reqwest::Client,
     url: &str,
     token: &CancellationToken,
+    log: &AppLog,
 ) -> Result<String, String> {
     const REAL: &str = "https://www.instagram.com";
     let host = instagram_host();
@@ -609,6 +669,7 @@ async fn resolve_instagram_share(
             client.get(&address).send().await.map_err(|_| {
                 "Couldn't open that Instagram link. Check your internet connection".to_string()
             })?;
+        let status = resp.status().as_u16();
         let landed = resp.url().to_string().replacen(&host, REAL, 1);
         // The post's address is usually where the link leads; otherwise it is in the page.
         // Only the start of the page is needed.
@@ -620,13 +681,28 @@ async fn resolve_instagram_share(
                 break;
             }
         }
-        Ok::<_, String>((landed, String::from_utf8_lossy(&page).into_owned()))
+        Ok::<_, String>((status, landed, String::from_utf8_lossy(&page).into_owned()))
     };
-    let (landed, page) = tokio::select! {
+    let (status, landed, page) = tokio::select! {
         _ = token.cancelled() => return Err(CANCELLED.into()),
         r = lookup => r?,
     };
-    instagram_post_from_share(&landed, &page).ok_or_else(|| {
+    let found = instagram_post_from_share(&landed, &page);
+    let title = page
+        .split_once("<title")
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .and_then(|(_, rest)| rest.split_once("</title>"))
+        .map(|(t, _)| t.trim().chars().take(120).collect::<String>())
+        .unwrap_or_default();
+    log.write(
+        "download",
+        &format!(
+            "Share link {url}\nLanded on {landed} (HTTP {status}, page {} bytes, title {title:?})\nPost: {}",
+            page.len(),
+            found.as_deref().unwrap_or("not found")
+        ),
+    );
+    found.ok_or_else(|| {
         "Couldn't find the post this Instagram share link points to. Open the post in Instagram, tap ⋯ → Copy link, and paste that link instead.".to_string()
     })
 }

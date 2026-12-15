@@ -1185,3 +1185,64 @@ fn instagram_refusing_the_browser_login_is_retried_without_it() {
     let calls = std::fs::read_to_string(bin.join("calls.txt")).unwrap();
     assert_eq!(calls.matches("----").count(), 1, "{calls}");
 }
+
+#[test]
+fn every_download_is_written_to_the_log_with_what_the_downloader_said() {
+    let Some(h) = harness() else { return };
+    fixture();
+    set_download_dir(&h);
+    let bin = install_fake_ytdlp(&h);
+    std::fs::write(
+        bin.join("fail.txt"),
+        "[debug] yt-dlp version 2026.12.12\nERROR: [Instagram] DgR-F1ulS-q: Video info extraction failed: HTTP Error 400: Bad Request\n",
+    )
+    .unwrap();
+
+    let err = call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/reel/DgR-F1ulS-q/?igsh=abc" }),
+    )
+    .unwrap_err();
+    // The [debug] line is only in the log, never in what the person is told.
+    assert!(!err.as_str().unwrap().contains("[debug]"), "{err}");
+    let bad = call(
+        &h.win,
+        "download_link",
+        json!({ "url": "https://www.instagram.com/someone/" }),
+    )
+    .unwrap_err();
+
+    let log = call(&h.win, "log_read", json!({})).unwrap();
+    let text = log["text"].as_str().unwrap();
+    for expected in [
+        "[download] Link: https://www.instagram.com/reel/DgR-F1ulS-q/?igsh=abc",
+        "Read as: Instagram { url: \"https://www.instagram.com/reel/DgR-F1ulS-q/\" }",
+        "--verbose",
+        "yt-dlp finished",
+        "    [debug] yt-dlp version 2026.12.12",
+        "Video info extraction failed: HTTP Error 400",
+        &format!("Failed: {}", err.as_str().unwrap()),
+        "[download] Link: https://www.instagram.com/someone/",
+        &format!("Failed: {}", bad.as_str().unwrap()),
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+    assert!(log["path"].as_str().unwrap().ends_with("fillerncut.log"));
+
+    // The page can add what it showed, and the log can be emptied.
+    call(
+        &h.win,
+        "log_note",
+        json!({ "area": "shown", "message": "Some error toast" }),
+    )
+    .unwrap();
+    assert!(call(&h.win, "log_read", json!({})).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .contains("[shown] Some error toast"));
+    call(&h.win, "log_clear", json!({})).unwrap();
+    let after = call(&h.win, "log_read", json!({})).unwrap();
+    assert!(!after["text"].as_str().unwrap().contains("Link:"));
+    assert!(after["text"].as_str().unwrap().contains("Log cleared"));
+}

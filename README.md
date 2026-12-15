@@ -105,6 +105,10 @@ refreshed in the background at launch (toggle in Settings → Downloads), becaus
   Instagram's **share links** (`instagram.com/share/…`, what the app's Share button copies) work as well: the app
   follows them to the post first. When Instagram refuses a request made with your browser login (HTTP 400), the
   download is tried once more without it, which works for public posts.
+- **When a download fails**, the error has a **Show log** button (also in *Settings → Troubleshooting*). The log
+  shows what the app did: the link, how it was read, where an Instagram share link led, the downloader's command
+  and everything it answered (verbose). **Copy log** copies it to send along. It stays on your computer and holds
+  no passwords or cookies.
 - **YouTube** is the site that changes the most, which is why the downloader is refreshed at every launch (Settings →
   Downloads). Some connections (VPNs, shared networks) are asked by YouTube to "confirm you're not a bot", and
   age-restricted videos need a login: choose your browser in Settings → Downloads, as for Instagram, and try again.

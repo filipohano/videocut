@@ -1,5 +1,6 @@
 //! Shared application state.
 
+use crate::applog::AppLog;
 use fillerncut_core::{EncoderSupport, HistoryStore, LibraryStore, QueueStore, Settings, TextPresetStore};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,6 +17,8 @@ pub struct AppState {
     pub history: HistoryStore,
     pub queue: QueueStore,
     pub text_presets: TextPresetStore,
+    /// What the app did, for troubleshooting (Settings → Troubleshooting).
+    pub log: AppLog,
     pub encoders: OnceCell<EncoderSupport>,
     jobs: Mutex<HashMap<String, CancellationToken>>,
 }
@@ -29,6 +32,7 @@ impl AppState {
             history: HistoryStore::new(data_dir.join("history")),
             queue: QueueStore::new(data_dir.join("queue.json")),
             text_presets: TextPresetStore::new(data_dir.join("text-presets.json")),
+            log: AppLog::new(&data_dir.join("logs")),
             settings_path,
             data_dir,
             cache_dir,

@@ -53,6 +53,19 @@ let library: WatermarkEntry[] = [
   entry("b", "@filippohano handle", "logo-b.png", 0.2, 0.05, 0.05, 0.3, 0.6),
 ];
 
+let mockLog = [
+  "2026-12-15 10:58:02 [app] FillernCut 0.12.3 started on macos aarch64",
+  "2026-12-15 10:58:04 [downloader] Up to date: yt-dlp 2026.12.12",
+  "2026-12-15 11:02:11 [download] Link: https://www.instagram.com/reel/DgR-F1ulS-q/?igsh=abc",
+  '2026-12-15 11:02:11 [download] Read as: Instagram { url: "https://www.instagram.com/reel/DgR-F1ulS-q/" }',
+  "2026-12-15 11:02:11 [download] Running /Users/you/Library/Application Support/FillernCut/bin/yt-dlp --verbose --no-playlist … -- https://www.instagram.com/reel/DgR-F1ulS-q/",
+  "2026-12-15 11:02:14 [download] yt-dlp finished (exit status: 1), file: none",
+  "    [debug] yt-dlp version stable@2026.12.12 from yt-dlp/yt-dlp [d1e2f3a] (darwin_exe)",
+  "    [Instagram] Extracting URL: https://www.instagram.com/reel/DgR-F1ulS-q/",
+  "    ERROR: [Instagram] DgR-F1ulS-q: Video info extraction failed: HTTP Error 400: Bad Request",
+  "2026-12-15 11:02:14 [download] Failed: Instagram refused the request (HTTP 400), also without your browser login.",
+];
+
 // ?addons=installed: the "Remove text" add-on is already downloaded.
 let modules = [
   {
@@ -192,6 +205,14 @@ mockIPC(
         (window as unknown as { __lastExport?: unknown }).__lastExport = a.spec;
         await simulate("export", "Exporting…", 3000);
         return a.spec.output;
+      case "log_read":
+        return { text: mockLog.join("\n"), path: "/Users/you/Library/Application Support/FillernCut/logs/fillerncut.log" };
+      case "log_clear":
+        mockLog = ["2026-12-15 11:00:00 [app] Log cleared (FillernCut 0.12.3)"];
+        return null;
+      case "log_note":
+        mockLog.push(`2026-12-15 11:05:00 [${a.area}] ${a.message}`);
+        return null;
       case "modules_list":
         return modules;
       case "module_install": {

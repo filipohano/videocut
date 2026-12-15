@@ -15,6 +15,7 @@ import { $ } from "./ui/dom";
 import { addToBatch, initBatchDialog, isBatchOpen, openBatch } from "./ui/batchDialog";
 import { initExportBar } from "./ui/exportBar";
 import { initHistoryDialog } from "./ui/historyDialog";
+import { initLogDialog } from "./ui/logDialog";
 import { initCropPanel, initOutputPanel, initTrimPanel } from "./ui/panels";
 import { initSettingsDialog } from "./ui/settingsDialog";
 import { initStage } from "./ui/stage";
@@ -68,6 +69,7 @@ async function boot(): Promise<void> {
   initSettingsDialog();
   initHistoryDialog(openVideo);
   initBatchDialog();
+  initLogDialog();
   initUpdateUi();
   initUndoUi();
 
