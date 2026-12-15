@@ -590,3 +590,111 @@ fn the_two_columns_of_the_last_version_are_kept_as_two_queues() {
     assert_eq!(urls(&queues[0]), vec![TWEET]);
     assert_eq!(queues[1]["channel"], "old_right");
 }
+
+#[test]
+fn older_links_can_be_read_again_from_the_channel_but_opened_ones_stay_away() {
+    let Some(h) = harness() else { return };
+    server();
+    let name = "older_again";
+    // 40 posts, five to a page: adding it picks up the newest 15.
+    open_channel(name, (1..=40).map(|n| (n, link(&tweet(n)))).collect());
+    let id = add_id(&h, name);
+    assert_eq!(urls(&queue(&h, id)).len(), 15);
+    let first = queue(&h, id)["items"][0]["id"].as_i64().unwrap();
+    remove_item(&h, id, first); // tweet 26 was opened
+
+    let again = call(&h.win, "queue_fetch_older", json!({ "id": id })).unwrap();
+    assert_eq!(again["added"], 25, "posts 1–25 come back, 26 doesn't");
+    let all = urls(&again["view"]);
+    assert_eq!(all.len(), 39);
+    assert_eq!(all.first().unwrap(), &tweet(1), "oldest first");
+    assert!(!all.contains(&tweet(26)));
+}
+
+#[test]
+fn a_removed_link_can_be_put_back() {
+    let Some(h) = harness() else { return };
+    server();
+    open_channel("undo_links", vec![(1, link(REEL)), (2, link(TIKTOK))]);
+    let view = add(&h, "undo_links").unwrap()["view"].clone();
+    let id = view["id"].as_u64().unwrap();
+    let item = view["items"][0].clone();
+    remove_item(&h, id, item["id"].as_i64().unwrap());
+    let back = call(&h.win, "queue_restore_item", json!({ "queue": id, "item": item })).unwrap();
+    assert_eq!(urls(&back), vec![REEL, TIKTOK]);
+}
+
+#[test]
+fn a_deleted_queue_comes_back_from_a_backup_and_everything_is_logged() {
+    let Some(h) = harness() else { return };
+    server();
+    open_channel(
+        "backed_up",
+        vec![(1, link(REEL)), (2, link(TIKTOK)), (3, link(TWEET))],
+    );
+    let id = add_id(&h, "backed_up");
+    refresh(&h, id).unwrap(); // the first save of the day keeps a copy
+    call(&h.win, "queue_delete", json!({ "id": id })).unwrap();
+    assert!(all(&h).is_empty());
+
+    let backups = call(&h.win, "queue_backups", json!({})).unwrap();
+    let backups = backups.as_array().unwrap();
+    assert!(!backups.is_empty());
+    let with_links = backups
+        .iter()
+        .find(|b| b["links"] == 3)
+        .expect("a copy with the three links");
+    let r = call(
+        &h.win,
+        "queue_restore_backup",
+        json!({ "name": with_links["name"] }),
+    )
+    .unwrap();
+    assert_eq!(r["restored"], json!({ "queues": 1, "links": 3 }));
+    assert_eq!(r["queues"][0]["channel"], "backed_up");
+    assert_eq!(urls(&all(&h)[0]), vec![REEL, TIKTOK, TWEET]);
+    let err = call(
+        &h.win,
+        "queue_restore_backup",
+        json!({ "name": "../settings.json" }),
+    )
+    .unwrap_err();
+    assert!(err.as_str().unwrap().contains("backup"), "{err}");
+
+    let log = call(&h.win, "log_read", json!({})).unwrap();
+    let text = log["text"].as_str().unwrap();
+    for expected in [
+        "Loaded 0 queues",
+        "Added t.me/backed_up (3 links)",
+        "Removed the queue t.me/backed_up (3 links)",
+        "3 links came back",
+    ] {
+        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+    }
+}
+
+#[test]
+fn a_damaged_queue_file_is_kept_aside_and_never_written_over() {
+    let Some(h) =
+        harness_with_data(|data| std::fs::write(data.join("queue.json"), "{ \"queues\": [ {\"chan").unwrap())
+    else {
+        return;
+    };
+    server();
+    open_channel("after_damage", vec![(1, link(REEL))]);
+    add(&h, "after_damage").unwrap();
+    let damaged: Vec<_> = std::fs::read_dir(h.dir.path().join("data"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("queue.json.damaged-"))
+        .collect();
+    assert_eq!(damaged.len(), 1);
+    assert!(std::fs::read_to_string(damaged[0].path())
+        .unwrap()
+        .contains("\"chan"));
+    let text = call(&h.win, "log_read", json!({})).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(text.contains("queue.json couldn't be read"), "{text}");
+}

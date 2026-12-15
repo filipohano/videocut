@@ -150,6 +150,12 @@ They appear in that channel's queue on the start screen; tap one to download it 
   and a note tells you when new links arrive in one you can't see. Up to 20 channels can be read (Telegram
   would start refusing an app that reads very many every 30 minutes). **Remove queue** stops reading a channel
   and forgets its links; the channel itself isn't touched. Channels you set up in an earlier version are kept.
+- **Your links are kept safe.** A copy of the queues is kept every day (two weeks back) and before upgrades,
+  restores and removing a queue (`queue-backups/` in the app data folder). *Settings → Telegram queue → Backups…*
+  lists them; **Restore** brings back missing channels and links (links you opened since stay opened). A queue file
+  that can't be read is set aside, never written over. **Get older links** under a queue reads the channel's older
+  posts again (about 300) and brings back links that went missing, and **×** on a link can be undone. Everything is
+  in the log (*Settings → Troubleshooting*).
 - **Everyone has their own queues.** Each person types their own channels, so a link posted to yours never reaches
   anyone else's copy of the app. (Two people who type the same channel share it.)
 - **If it stops filling.** The web view is Telegram's, not a documented interface. If Telegram changes it, update

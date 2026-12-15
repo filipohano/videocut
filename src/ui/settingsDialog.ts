@@ -246,12 +246,71 @@ export function initSettingsDialog(): void {
         queueAdd.disabled = false;
       }
     });
+    // Backups: a copy of the queues every day and before big changes; restoring merges it back.
+    const backupList = h("div", { class: "queue-settings-list hidden" });
+    const showBackups = async () => {
+      backupList.classList.remove("hidden");
+      backupList.replaceChildren(h("p", { class: "small muted queue-status" }, "Looking for backups…"));
+      const backups = await api.queueBackups().catch(() => []);
+      if (backups.length === 0) {
+        backupList.replaceChildren(h("p", { class: "small muted queue-status" }, "No backups yet. One is made every day the queues change."));
+        return;
+      }
+      backupList.replaceChildren(
+        ...backups.slice(0, 30).map((b) =>
+          h(
+            "div",
+            { class: "queue-setting-row" },
+            h(
+              "span",
+              { class: "grow" },
+              new Date(b.savedAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+              h("span", { class: "muted small" }, `  ·  ${b.queues} channel${b.queues === 1 ? "" : "s"}, ${b.links} link${b.links === 1 ? "" : "s"}`),
+            ),
+            h(
+              "button",
+              {
+                class: "btn small",
+                onclick: async () => {
+                  try {
+                    const r = await api.queueRestoreBackup(b.name);
+                    store.queue = r.queues;
+                    store.emit("queue");
+                    drawQueues();
+                    toast(
+                      r.restored.links + r.restored.queues > 0
+                        ? `Restored: ${r.restored.queues ? `${r.restored.queues} channel${r.restored.queues === 1 ? "" : "s"} and ` : ""}${r.restored.links} link${r.restored.links === 1 ? "" : "s"} came back`
+                        : "Nothing was missing: everything in that backup is already in your queues (or was opened since).",
+                      { kind: "success", timeout: 9000 },
+                    );
+                  } catch (err) {
+                    toast(errorMessage(err), { kind: "error" });
+                  }
+                },
+              },
+              "Restore",
+            ),
+          ),
+        ),
+      );
+    };
     const queueSettings = h(
       "div",
       { class: "queue-setting" },
       queueList,
       h("label", { class: "stack" }, "Add a channel", queueForm),
       queueStatus,
+      h(
+        "div",
+        { class: "set-row" },
+        h(
+          "span",
+          { class: "small muted grow" },
+          "Your links are backed up every day (two weeks back) and before big changes. Restoring brings back missing channels and links; links you opened since stay opened.",
+        ),
+        h("button", { class: "btn small", onclick: () => void showBackups() }, "Backups…"),
+      ),
+      backupList,
     );
 
     // ───────── folders ─────────

@@ -26,7 +26,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(data_dir: PathBuf, cache_dir: PathBuf) -> AppState {
         let settings_path = data_dir.join("settings.json");
-        AppState {
+        let state = AppState {
             settings: Mutex::new(Settings::load(&settings_path)),
             library: LibraryStore::new(data_dir.join("watermarks")),
             history: HistoryStore::new(data_dir.join("history")),
@@ -38,7 +38,12 @@ impl AppState {
             cache_dir,
             encoders: OnceCell::new(),
             jobs: Mutex::new(HashMap::new()),
+        };
+        // What loading the Telegram queues found (an upgrade, a damaged file…).
+        for note in state.queue.load_notes() {
+            state.log.write("queue", note);
         }
+        state
     }
 
     pub fn settings(&self) -> Settings {

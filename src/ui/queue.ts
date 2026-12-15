@@ -122,15 +122,54 @@ export function initQueue(fetchLink: (url: string) => Promise<boolean>): void {
   async function openItem(id: number, item: QueueItem): Promise<void> {
     if (store.busy) return;
     // Only an item that really opened leaves the queue; if it failed it stays to try again.
-    if (await fetchLink(item.url)) await dismiss(id, item);
+    if (await fetchLink(item.url)) await dismiss(id, item, false);
   }
 
-  async function dismiss(id: number, item: QueueItem): Promise<void> {
+  async function dismiss(id: number, item: QueueItem, undoable = true): Promise<void> {
     try {
       replace(await api.queueRemoveItem(id, item.id));
       render();
+      // × is easy to hit by mistake: it can be taken back.
+      if (undoable) {
+        toast("Removed from the queue", {
+          kind: "info",
+          timeout: 8000,
+          action: {
+            label: "Undo",
+            onClick: () =>
+              void api
+                .queueRestoreItem(id, item)
+                .then((v) => {
+                  replace(v);
+                  render();
+                })
+                .catch((e) => toast(errorMessage(e), { kind: "error" })),
+          },
+        });
+      }
     } catch (e) {
       toast(errorMessage(e), { kind: "error" });
+    }
+  }
+
+  /** Read the channel's older posts again: lost links come back, opened ones don't. */
+  async function fetchOlder(q: QueueView): Promise<void> {
+    refreshing.add(q.id);
+    render();
+    try {
+      const r = await api.queueFetchOlder(q.id);
+      replace(r.view);
+      toast(
+        r.added > 0
+          ? `${plural(r.added, "older link", "older links")} from @${q.channel} came back`
+          : `No older links in @${q.channel} that aren't already here or were opened`,
+        { kind: r.added > 0 ? "success" : "info" },
+      );
+    } catch (e) {
+      toast(errorMessage(e), { kind: "error" });
+    } finally {
+      refreshing.delete(q.id);
+      render();
     }
   }
 
@@ -244,6 +283,16 @@ export function initQueue(fetchLink: (url: string) => Promise<boolean>): void {
         "div",
         { class: "queue-foot" },
         h("button", { class: "btn small", onclick: () => void api.openUrl(`https://t.me/${q.channel}`).catch(() => {}) }, "Open the channel"),
+        h(
+          "button",
+          {
+            class: "btn small",
+            disabled: refreshing.has(id) || store.busy,
+            title: "Read the channel's older posts again (about 300) and bring back links that went missing. Links you opened or removed stay away.",
+            onclick: () => void fetchOlder(q),
+          },
+          "Get older links",
+        ),
         h("button", { class: "btn small subtle", onclick: () => void deleteQueue(q) }, "Remove queue"),
       ),
     );

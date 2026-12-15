@@ -282,6 +282,29 @@ mockIPC(
         q.items = q.items.filter((i) => i.id !== a.item);
         return q;
       }
+      case "queue_restore_item": {
+        const q = findQueue(a.queue);
+        if (!q.items.some((i) => i.url === a.item.url)) q.items = [...q.items, a.item].sort((x, y) => x.addedAt - y.addedAt);
+        return q;
+      }
+      case "queue_fetch_older": {
+        await sleep(700);
+        const q = findQueue(a.id);
+        const older = { id: 900 + q.id, url: "https://www.instagram.com/reel/OldOne123/", platform: "instagram", addedAt: nowSeconds() - 40 * 86400 };
+        const added = q.items.some((i) => i.url === older.url) ? 0 : 1;
+        if (added) q.items = [older, ...q.items];
+        return { view: q, added };
+      }
+      case "queue_backups":
+        return [
+          { name: "queue-2026-12-15.json", savedAt: nowSeconds() - 3600, queues: 3, links: 6 },
+          { name: "queue-2026-12-14_18-02-11-before-remove.json", savedAt: nowSeconds() - 86400, queues: 4, links: 31 },
+          { name: "queue-2026-12-14.json", savedAt: nowSeconds() - 30 * 3600, queues: 4, links: 29 },
+        ];
+      case "queue_restore_backup": {
+        if (!queues.some((q) => q.channel === "old_channel")) queues = [...queues, mockQueue("old_channel", sampleItems.slice(1, 3), 99)];
+        return { restored: { queues: 1, links: 2 }, queues };
+      }
       case "queue_delete":
         queues = queues.filter((q) => q.id !== a.id);
         return null;

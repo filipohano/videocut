@@ -2,7 +2,9 @@
 //! (`https://t.me/s/<name>`), one queue per channel, and queues the TikTok/Instagram/X/YouTube
 //! links posted there. See `fillerncut_core::queue`.
 
-use fillerncut_core::queue::{parse_channel, parse_channel_page, ChannelPost, Queue, QueueItem};
+use fillerncut_core::queue::{
+    parse_channel, parse_channel_page, BackupInfo, ChannelPost, Queue, QueueItem, Restored,
+};
 use serde::Serialize;
 use std::time::Duration;
 use tauri::State;
@@ -23,6 +25,8 @@ const MAX_PAGES: usize = 5;
 const FIRST_LOOK_POSTS: usize = 50;
 /// ...which takes this many pages.
 const FIRST_LOOK_PAGES: usize = 3;
+/// "Get older links again" reads back this many pages (about 300 posts).
+const OLDER_PAGES: usize = 15;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,6 +151,9 @@ pub async fn queue_add(state: State<'_, AppState>, input: String) -> Result<Refr
         .add(&channel, |q| q.apply_posts(posts, now_unix()))
         .map_err(|e| e.to_string())?;
     let id = queue.id;
+    state
+        .log
+        .write("queue", &format!("Added t.me/{channel} ({added} links)"));
     Ok(RefreshResult {
         view: view(&state, id)?,
         added,
@@ -177,6 +184,11 @@ pub async fn queue_refresh(state: State<'_, AppState>, id: u64) -> Result<Refres
         .queue
         .update(id, |q| q.apply_posts(posts, now_unix()))
         .map_err(|e| e.to_string())?;
+    if added > 0 {
+        state
+            .log
+            .write("queue", &format!("t.me/{channel}: {added} new links"));
+    }
     Ok(RefreshResult {
         view: view(&state, id)?,
         added,
@@ -186,15 +198,104 @@ pub async fn queue_refresh(state: State<'_, AppState>, id: u64) -> Result<Refres
 /// Take a link out of a queue (it was opened, or dismissed).
 #[tauri::command]
 pub fn queue_remove_item(state: State<'_, AppState>, queue: u64, item: i64) -> Result<QueueView, String> {
-    state
+    let removed = state
         .queue
         .update(queue, |q| q.remove(item))
         .map_err(|e| e.to_string())?;
+    if let Some(r) = removed {
+        state.log.write("queue", &format!("Removed {}", r.url));
+    }
     view(&state, queue)
 }
 
-/// Stop reading a channel and forget its links. The channel itself isn't touched.
+/// Put a removed link back (Undo).
+#[tauri::command]
+pub fn queue_restore_item(
+    state: State<'_, AppState>,
+    queue: u64,
+    item: QueueItem,
+) -> Result<QueueView, String> {
+    let url = item.url.clone();
+    state
+        .queue
+        .update(queue, |q| q.restore_item(item))
+        .map_err(|e| e.to_string())?;
+    state.log.write("queue", &format!("Put back {url}"));
+    view(&state, queue)
+}
+
+/// Stop reading a channel and forget its links. The channel itself isn't touched. A copy of the
+/// queues is kept first (Settings → Telegram queue → Restore).
 #[tauri::command]
 pub fn queue_delete(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    if let Some(q) = state.queue.get(id) {
+        state.log.write(
+            "queue",
+            &format!(
+                "Removed the queue t.me/{} ({} links)",
+                q.state.channel.unwrap_or_default(),
+                q.state.items.len()
+            ),
+        );
+    }
     state.queue.remove(id).map_err(|e| e.to_string())
+}
+
+/// Read the channel's older posts again (about 300) and queue their links, except those that
+/// were opened or removed. For getting lost links back from Telegram itself.
+#[tauri::command]
+pub async fn queue_fetch_older(state: State<'_, AppState>, id: u64) -> Result<RefreshResult, String> {
+    let snapshot = state.queue.get(id).ok_or("That queue isn't there any more.")?;
+    let channel = snapshot
+        .state
+        .channel
+        .clone()
+        .ok_or("That queue isn't there any more.")?;
+    let Ok(_guard) = state.begin_job(&job(id)) else {
+        return Err("This queue is being updated. Try again in a moment.".into());
+    };
+    let posts = fetch_posts(&channel, 0, OLDER_PAGES).await?;
+    let read = posts.len();
+    let added = state
+        .queue
+        .update(id, |q| q.apply_history(posts, now_unix()))
+        .map_err(|e| e.to_string())?;
+    state.log.write(
+        "queue",
+        &format!("t.me/{channel}: read {read} older posts again, {added} links came back"),
+    );
+    Ok(RefreshResult {
+        view: view(&state, id)?,
+        added,
+    })
+}
+
+/// The copies of the queues kept in the app data folder, newest first.
+#[tauri::command]
+pub fn queue_backups(state: State<'_, AppState>) -> Vec<BackupInfo> {
+    state.queue.backups()
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreResult {
+    restored: Restored,
+    queues: Vec<QueueView>,
+}
+
+/// Merge a backup back in: lost channels and links come back; links opened since stay opened.
+#[tauri::command]
+pub fn queue_restore_backup(state: State<'_, AppState>, name: String) -> Result<RestoreResult, String> {
+    let restored = state.queue.restore(&name).map_err(|e| e.to_string())?;
+    state.log.write(
+        "queue",
+        &format!(
+            "Restored {name}: {} channels and {} links came back",
+            restored.queues, restored.links
+        ),
+    );
+    Ok(RestoreResult {
+        restored,
+        queues: state.queue.list().into_iter().map(view_of).collect(),
+    })
 }

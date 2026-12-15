@@ -102,6 +102,15 @@ export interface QueueItem {
   addedAt: number;
 }
 
+/** A copy of the Telegram queues kept by the app (every day, and before big changes). */
+export interface QueueBackup {
+  name: string;
+  /** Unix seconds */
+  savedAt: number;
+  queues: number;
+  links: number;
+}
+
 export interface QueueView {
   /** Never reused, so it always means the same queue. */
   id: number;
@@ -258,6 +267,11 @@ export const api = {
   queueRefresh: (id: number) => invoke<QueueRefresh>("queue_refresh", { id }),
   queueRemoveItem: (queue: number, item: number) => invoke<QueueView>("queue_remove_item", { queue, item }),
   queueDelete: (id: number) => invoke<void>("queue_delete", { id }),
+  queueRestoreItem: (queue: number, item: QueueItem) => invoke<QueueView>("queue_restore_item", { queue, item }),
+  queueFetchOlder: (id: number) => invoke<QueueRefresh>("queue_fetch_older", { id }),
+  queueBackups: () => invoke<QueueBackup[]>("queue_backups"),
+  queueRestoreBackup: (name: string) =>
+    invoke<{ restored: { queues: number; links: number }; queues: QueueView[] }>("queue_restore_backup", { name }),
 
   libraryList: () => invoke<WatermarkEntry[]>("library_list"),
   libraryAdd: (path: string) => invoke<WatermarkEntry>("library_add", { path }),
